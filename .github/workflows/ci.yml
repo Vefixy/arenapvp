@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verificar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # El gradle-wrapper.jar es un binario versionado: que sea uno oficial de Gradle.
+      - uses: gradle/actions/wrapper-validation@v4
+
+      # El plugin compila con el toolchain de Java 25 (build.gradle.kts). Gradle 8.14
+      # corre sobre 17, que queda como JAVA_HOME por ser el ultimo de la lista.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            17
+          cache: gradle
+
+      - name: Build y tests
+        run: ./gradlew build --no-daemon -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64
+
+  secretos:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Binario oficial con checksum (la gitleaks-action pide licencia en organizaciones).
+      # El reporte sale redactado: se imprime regla, archivo, linea y commit, nunca el valor.
+      - name: gitleaks (todo el historial)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          if ! "$RUNNER_TEMP/gitleaks" git . --redact --no-banner --log-level warn \
+               --report-format json --report-path "$RUNNER_TEMP/gitleaks.json"; then
+            jq -r '.[] | "::error file=\(.File),line=\(.StartLine)::\(.RuleID) en el commit \(.Commit[0:8])"' "$RUNNER_TEMP/gitleaks.json"
+            exit 1
+          fi
